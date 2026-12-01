@@ -34,6 +34,22 @@ fn types(source: &str) -> String {
 // --- R1: comparison operators are expressions, not generic brackets --------
 
 #[test]
+fn division_default_preserves_infix_spacing() {
+    assert_eq!(
+        signatures("func f(_ x: Int = 10 / 2) {}"),
+        "func f(_ x: Int = 10 / 2) { ... }\n"
+    );
+}
+
+#[test]
+fn negative_default_preserves_prefix_spacing() {
+    assert_eq!(
+        signatures("func f(_ x: Int = -2) {}"),
+        "func f(_ x: Int = -2) { ... }\n"
+    );
+}
+
+#[test]
 fn comparison_expression_default_keeps_operator_spacing_and_order() {
     let source = "func f(_ flag: Bool = a < b && c > d) {}\n";
     let expected = "func f(_ flag: Bool = a < b && c > d) { ... }\n";

@@ -369,13 +369,16 @@ function M.build(file_entry, buf)
   local function ancestor_start_floor(item)
     local own = item.span and item.span.start_line or 1
     local floor = 1
-    for _, other in ipairs(list) do
-      if other ~= item and is_ancestor(item, other.key) then
-        local start = other.span and other.span.start_line or 1
-        if start < own then
-          floor = math.max(floor, start + 1)
-        end
+    local parent = item.parent and by_key[item.parent]
+    for _ = 1, item.depth do
+      if not parent then
+        break
       end
+      local start = parent.span and parent.span.start_line or 1
+      if start < own then
+        floor = math.max(floor, start + 1)
+      end
+      parent = parent.parent and by_key[parent.parent]
     end
     return floor
   end

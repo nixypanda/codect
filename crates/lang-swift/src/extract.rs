@@ -16,7 +16,7 @@ use tree_sitter::Node;
 
 use crate::DirectiveKind;
 use crate::render::{self, Doc, Renderer};
-use crate::syntax::{self, field, node, span_for_bytes};
+use crate::syntax::{self, LineIndex, field, node};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Scope {
@@ -96,6 +96,7 @@ struct Materialized {
 }
 
 struct Context<'a> {
+    lines: LineIndex,
     renderer: Renderer<'a>,
     source: &'a str,
     path: base::SupportedPath,
@@ -113,6 +114,7 @@ pub(crate) fn project_file(input: ProjectionInput<'_>) -> Result<ProjectedFile, 
     let tree = syntax::parse(input.source, input.path)?;
     let root = tree.root_node();
     let mut context = Context {
+        lines: LineIndex::new(input.source),
         renderer: Renderer::new(input.path, input.source),
         source: input.source,
         path: input.path.clone(),
@@ -398,7 +400,7 @@ fn build_container<'t>(
                             parent: Some(frame.key.clone()),
                             kind: ItemKind::Module,
                             name: branch.header.clone(),
-                            span: span_for_bytes(context.source, branch.start, end),
+                            span: context.lines.span(branch.start, end),
                             depth,
                             render: RenderKind::Branch {
                                 header: branch.header,
@@ -412,7 +414,7 @@ fn build_container<'t>(
                         parent: frame.parent,
                         kind: ItemKind::Module,
                         name: format!("conditional {depth}"),
-                        span: span_for_bytes(context.source, frame.start, child.end_byte()),
+                        span: context.lines.span(frame.start, child.end_byte()),
                         depth,
                         render: RenderKind::Group,
                         children: branches,
@@ -472,7 +474,7 @@ fn cond_error(
     let _ = detail;
     ProjectionError::ErroneousSyntax {
         path: context.path.clone(),
-        range: span_for_bytes(context.source, start, end),
+        range: context.lines.span(start, end),
     }
 }
 
@@ -653,7 +655,7 @@ fn build_class<'t>(
         parent: parent.map(str::to_owned),
         kind: item_kind,
         name: item_name,
-        span: syntax::declaration_span(node, context.source),
+        span: syntax::declaration_span(node, &context.lines),
         depth,
         render: RenderKind::Container(doc),
         children,
@@ -696,7 +698,7 @@ fn build_protocol<'t>(
         parent: parent.map(str::to_owned),
         kind: ItemKind::Trait,
         name,
-        span: syntax::declaration_span(node, context.source),
+        span: syntax::declaration_span(node, &context.lines),
         depth,
         render: RenderKind::Container(doc),
         children,
@@ -793,7 +795,7 @@ fn build_variants<'t>(
             parent: parent.map(str::to_owned),
             kind: ItemKind::Variant,
             name: draft.name,
-            span: span_for_bytes(context.source, draft.start, draft.end),
+            span: context.lines.span(draft.start, draft.end),
             depth,
             render: RenderKind::Leaf(render::with_attributes(attributes.clone(), declaration)),
             children: Vec::new(),
@@ -823,7 +825,7 @@ fn build_leaf<'t>(
         parent: parent.map(str::to_owned),
         kind,
         name,
-        span: syntax::declaration_span(node, context.source),
+        span: syntax::declaration_span(node, &context.lines),
         depth,
         render: RenderKind::Leaf(render::with_attributes(attributes, declaration)),
         children: Vec::new(),
@@ -954,7 +956,7 @@ fn build_property<'t>(
             .unwrap_or_default()
     };
 
-    let declaration_start = syntax::declaration_span(node, context.source).start_byte();
+    let declaration_start = syntax::declaration_span(node, &context.lines).start_byte();
     let mut out = Vec::new();
     for (index, segment) in segments.iter().enumerate() {
         let annotation_doc = segment
@@ -981,7 +983,7 @@ fn build_property<'t>(
             .map(|(_, child)| child.end_byte())
             .max()
             .unwrap_or(start);
-        let span = span_for_bytes(context.source, start, end.max(start));
+        let span = context.lines.span(start, end.max(start));
 
         for (field_name, pattern) in &segment.children {
             if field_name.as_deref() != Some(field::NAME) || pattern.kind() != node::PATTERN {
@@ -1223,6 +1225,9 @@ fn build_operator<'t>(
     let mut after_colon = false;
     let mut after_operator = false;
     for child in node.children(&mut node.walk()) {
+        if crate::render::is_comment(child.kind()) {
+            continue;
+        }
         let text = renderer.slice(child);
         if text.trim().is_empty() {
             continue;

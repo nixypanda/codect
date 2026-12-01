@@ -544,6 +544,9 @@ fn is_read_accessor_call(call: Node<'_>, source: &str) -> bool {
         }
         let mut suffix = child.walk();
         for part in child.named_children(&mut suffix) {
+            if part.kind() == "value_arguments" {
+                return false;
+            }
             if part.kind() == "lambda_literal" {
                 return true;
             }

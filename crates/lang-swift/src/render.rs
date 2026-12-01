@@ -223,6 +223,7 @@ impl<'a> Renderer<'a> {
         let parent_kind = node.parent().map(|parent| parent.kind());
         if (matches!(text, "<" | ">") && parent_kind == Some("comparison_expression"))
             || (matches!(text, "?" | ":") && parent_kind == Some("ternary_expression"))
+            || (text == "/" && parent_kind == Some("multiplicative_expression"))
         {
             return format!(" {text} ");
         }
@@ -234,6 +235,14 @@ impl<'a> Renderer<'a> {
     /// to the `{ ... }` placeholder, and no statement from any depth leaks out.
     fn push_tokens(&self, node: Node<'_>, out: &mut Vec<String>, strip_closures: bool) {
         let kind = node.kind();
+        if let Some((op, target)) = self.prefix_parts(node) {
+            let start = out.len();
+            self.push_tokens(target, out, strip_closures);
+            if let Some(first) = out.get_mut(start) {
+                first.insert_str(0, self.text_of(op));
+            }
+            return;
+        }
         if is_comment(kind) {
             return;
         }
@@ -426,12 +435,36 @@ impl<'a> Renderer<'a> {
         elements_doc(&group_token_runs(elems))
     }
 
+    fn prefix_parts<'t>(&self, node: Node<'t>) -> Option<(Node<'t>, Node<'t>)> {
+        if node.kind() != "prefix_expression" {
+            return None;
+        }
+        Some((
+            node.child_by_field_name("operation")?,
+            node.child_by_field_name("target")?,
+        ))
+    }
+
     /// Grammar-aware flattening. Only genuine `type_arguments` nodes produce
     /// `<...>` groups; a `comparison_expression`'s `<`/`>` remain plain tokens,
     /// so valid boolean defaults and attribute arguments are never mistaken
     /// for generic lists.
     fn push_struct_elems(&self, node: Node<'_>, out: &mut Vec<Elem>, strip_closures: bool) {
         let kind = node.kind();
+        if let Some((op, target)) = self.prefix_parts(node) {
+            let op = self.text_of(op);
+            let mut operand = Vec::new();
+            self.push_struct_elems(target, &mut operand, strip_closures);
+            out.push(Elem::Doc {
+                doc: Doc::Concat(vec![
+                    Doc::Text(op.to_owned()),
+                    elements_doc(&group_token_runs(operand)),
+                ]),
+                first: op.to_owned(),
+                last: ")".to_owned(), // a complete operand
+            });
+            return;
+        }
         if is_comment(kind) {
             return;
         }
@@ -489,7 +522,9 @@ impl<'a> Renderer<'a> {
         let mut out = Vec::new();
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
-            if child.kind() == node::MODIFIERS {
+            if child.kind() == node::ATTRIBUTE {
+                out.push(child);
+            } else if child.kind() == node::MODIFIERS {
                 let mut mcursor = child.walk();
                 for modifier in child.children(&mut mcursor) {
                     if modifier.kind() == node::ATTRIBUTE {
@@ -770,6 +805,11 @@ impl<'a> Renderer<'a> {
             match child.kind() {
                 node::COMPUTED_GETTER | node::COMPUTED_SETTER | node::COMPUTED_MODIFY => {
                     if let Some(specifier) = self.accessor_child(child) {
+                        specs.extend(
+                            self.attributes(child)
+                                .into_iter()
+                                .map(|attr| self.stripped_text(attr)),
+                        );
                         specs.push(self.accessor_spec(specifier));
                     }
                 }
@@ -778,6 +818,11 @@ impl<'a> Renderer<'a> {
                 | node::MODIFY_SPECIFIER
                 | node::WILLSET_CLAUSE
                 | node::DIDSET_CLAUSE => {
+                    specs.extend(
+                        self.attributes(child)
+                            .into_iter()
+                            .map(|attr| self.stripped_text(attr)),
+                    );
                     specs.push(self.accessor_spec(child));
                 }
                 _ => {}

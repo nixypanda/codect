@@ -87,6 +87,7 @@ pub fn fold_regions(outline: &FileOutline, lines: &[&str]) -> Vec<FoldRegion> {
         .map(|(position, entry)| {
             let (raw_start, raw_end) = folded.spans[position];
             let retained = outline.retained_in_mode(entry);
+            let (depth, floor) = folded.ancestor_bounds(position);
             FoldRegion {
                 stable_key: entry.item.stable_key.clone(),
                 parent_key: entry.item.parent_key.clone(),
@@ -96,11 +97,11 @@ pub fn fold_regions(outline: &FileOutline, lines: &[&str]) -> Vec<FoldRegion> {
                     lines,
                     raw_start,
                     |line| folded.is_boundary(position, line),
-                    folded.ancestor_start_floor(position),
+                    floor,
                 ),
                 declaration_line: raw_start,
                 end_line: raw_end,
-                level: folded.depth_of(position) + 1,
+                level: depth + 1,
                 default_open: default_open(retained, entry.item.kind),
             }
         })
@@ -207,20 +208,9 @@ impl FoldInput<'_> {
     /// strictly before item `i`. An ancestor sharing `i`'s own start line (a
     /// guard header reused by a first conditional branch) is not a boundary:
     /// both legitimately start there. Returns 1 when there is no such ancestor.
-    fn ancestor_start_floor(&self, i: usize) -> usize {
+    fn ancestor_bounds(&self, i: usize) -> (usize, usize) {
         let own_start = self.spans[i].0;
-        self.spans
-            .iter()
-            .enumerate()
-            .filter(|&(j, _)| j != i && self.is_ancestor(i, j))
-            .map(|(_, &(start, _))| start)
-            .filter(|&start| start < own_start)
-            .map(|start| start + 1)
-            .max()
-            .unwrap_or(1)
-    }
-
-    fn depth_of(&self, i: usize) -> usize {
+        let mut floor = 1;
         let mut depth = 0;
         let mut seen = HashSet::new();
         seen.insert(i);
@@ -230,12 +220,16 @@ impl FoldInput<'_> {
                 break;
             };
             if !seen.insert(position) {
-                return 0;
+                return (0, 1);
+            }
+            let start = self.spans[position].0;
+            if start < own_start {
+                floor = floor.max(start + 1);
             }
             depth += 1;
             current = self.items[position].parent_key.as_deref();
         }
-        depth
+        (depth, floor)
     }
 }
 

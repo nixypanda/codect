@@ -63,6 +63,13 @@ fn exact_item<'a>(file: &'a ProjectedFile, key: &str) -> &'a ProjectedItem {
 // --- _read: zero-arg call in shorthand getter is not an accessor ------------
 
 #[test]
+fn read_helper_with_arguments_and_trailing_closure_is_an_ordinary_call() {
+    let source = "func _read(_ n: Int, _ body: () -> Int) -> Int { body() }\n\
+                  struct S { var x: Int { _read(1) { 2 } } }";
+    assert!(signatures(source).contains("var x: Int { get }"));
+}
+
+#[test]
 fn zero_arg_read_call_in_a_shorthand_getter_is_permitted() {
     // `tree-sitter-swift` accepts this (checked independently); only the braced
     // `_read { yield ... }` form is the unsupported accessor.

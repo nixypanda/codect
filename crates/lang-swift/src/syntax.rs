@@ -298,7 +298,7 @@ pub(crate) fn node_span(node: Node<'_>) -> SourceSpan {
 /// in source; the CLI JSON contract reports the declaration itself, so a
 /// leading attribute block must not be part of the span. Computed from the
 /// parsed tree, never from raw source slicing.
-pub(crate) fn declaration_span(node: Node<'_>, source: &str) -> SourceSpan {
+pub(crate) fn declaration_span(node: Node<'_>, lines: &LineIndex) -> SourceSpan {
     let mut start = node.start_byte();
     let mut cursor = node.walk();
     if cursor.goto_first_child() {
@@ -335,7 +335,7 @@ pub(crate) fn declaration_span(node: Node<'_>, source: &str) -> SourceSpan {
             }
         }
     }
-    span_for_bytes(source, start, node.end_byte())
+    lines.span(start, node.end_byte())
 }
 
 pub(crate) fn whole_file_span(source: &str) -> SourceSpan {
@@ -345,30 +345,28 @@ pub(crate) fn whole_file_span(source: &str) -> SourceSpan {
 /// Build a `SourceSpan` from a byte range in `source`. Tree-sitter byte offsets
 /// are always at UTF-8 character boundaries for valid syntax.
 pub(crate) fn span_for_bytes(source: &str, start: usize, end: usize) -> SourceSpan {
-    let mut line = 0usize;
-    let mut column = 0usize;
-    let mut start_pos = (0usize, 0usize);
-    let mut end_pos = (0usize, 0usize);
-    for (offset, character) in source.char_indices() {
-        if offset == start {
-            start_pos = (line, column);
-        }
-        if offset == end {
-            end_pos = (line, column);
-            break;
-        }
-        if character == '\n' {
-            line += 1;
-            column = 0;
-        } else {
-            column += character.len_utf8();
-        }
+    LineIndex::new(source).span(start, end)
+}
+
+/// Tree-sitter columns and source offsets are both measured in UTF-8 bytes.
+pub(crate) struct LineIndex(Vec<usize>);
+
+impl LineIndex {
+    pub(crate) fn new(source: &str) -> Self {
+        Self(
+            std::iter::once(0)
+                .chain(source.match_indices('\n').map(|(i, _)| i + 1))
+                .collect(),
+        )
     }
-    if start == end {
-        end_pos = start_pos;
-    } else if end_pos == (0, 0) && end >= source.len() {
-        // Walking reached the end of the source without observing `end`.
-        end_pos = (line, column);
+
+    pub(crate) fn span(&self, start: usize, end: usize) -> SourceSpan {
+        let position = |offset| {
+            let line = self.0.partition_point(|&i| i <= offset) - 1;
+            (line, offset - self.0[line])
+        };
+        let (sl, sc) = position(start);
+        let (el, ec) = position(end);
+        SourceSpan::new(start, end, sl, sc, el, ec)
     }
-    SourceSpan::new(start, end, start_pos.0, start_pos.1, end_pos.0, end_pos.1)
 }

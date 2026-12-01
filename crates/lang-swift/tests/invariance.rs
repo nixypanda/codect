@@ -42,6 +42,28 @@ fn keys(source: &str, mode: ProjectionMode) -> Vec<String> {
 // --- invariance: edits that must not change a projection -------------------
 
 #[test]
+fn getter_isolation_is_visible_but_its_body_is_not() {
+    let isolated = "struct S { var x: Int { @MainActor get { 0 } } }";
+    for mode in [ProjectionMode::Types, ProjectionMode::Signatures] {
+        let before = text(isolated, mode);
+        assert!(before.contains("@MainActor"));
+        assert_eq!(before, text(&isolated.replace('0', "1"), mode));
+        assert_ne!(before, text(&isolated.replace("@MainActor ", ""), mode));
+    }
+}
+
+#[test]
+fn inserting_a_comment_preserves_operator_text_and_identity() {
+    let plain = "prefix operator ++";
+    let commented = "prefix operator /*doc*/ ++";
+    for mode in [ProjectionMode::Types, ProjectionMode::Signatures] {
+        assert_eq!(text(plain, mode), "prefix operator ++\n");
+        assert_eq!(text(plain, mode), text(commented, mode));
+        assert_eq!(keys(plain, mode), keys(commented, mode));
+    }
+}
+
+#[test]
 fn changing_only_a_function_body_leaves_both_projections_unchanged() {
     let short = "func compute(a: Int) -> Int { a }\n";
     let long = "func compute(a: Int) -> Int {\n    let b = a * 2\n    return b + 1\n}\n";

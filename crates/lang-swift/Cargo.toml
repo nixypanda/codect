@@ -15,3 +15,7 @@ publish.workspace = true
 base.workspace = true
 tree-sitter.workspace = true
 tree-sitter-swift.workspace = true
+
+[[bench]]
+name = "declaration_spans"
+harness = false
