@@ -211,15 +211,16 @@ fn is_xctest_case_class(node: Node<'_>, source: &str) -> bool {
         .any(|specifier| {
             specifier
                 .child_by_field_name(field::INHERITS_FROM)
-                .is_some_and(|from| {
-                    let inherited = source.get(from.byte_range()).unwrap_or("");
-                    last_path_segment(&normalized_identifier_path(inherited)) == "XCTestCase"
+                .filter(|from| from.kind() == node::USER_TYPE)
+                .and_then(|from| {
+                    from.named_children(&mut from.walk())
+                        .filter(|part| !render::is_comment(part.kind()))
+                        .last()
                 })
+                .filter(|part| part.kind() == node::TYPE_IDENTIFIER)
+                .and_then(|part| source.get(part.byte_range()))
+                .is_some_and(|name| semantic_identifier(name) == "XCTestCase")
         })
-}
-
-fn last_path_segment(text: &str) -> &str {
-    text.trim().rsplit('.').next().unwrap_or(text)
 }
 
 /// Strip lexical backticks from an identifier for semantic tests, while the

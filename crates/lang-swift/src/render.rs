@@ -117,6 +117,9 @@ fn needs_space(previous: &str, next: &str) -> bool {
     if previous.ends_with(char::is_whitespace) || next.starts_with(char::is_whitespace) {
         return false;
     }
+    if matches!(previous, "&&" | "||") && next == "!" {
+        return true;
+    }
 
     // Tokens that always attach to what precedes them. Generic `<`/`>` attach
     // here; a comparison operator is marked with its own spaces by the

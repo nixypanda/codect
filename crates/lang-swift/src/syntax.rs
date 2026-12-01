@@ -276,39 +276,58 @@ pub(crate) fn first_error_range(root: Node<'_>) -> Option<SourceSpan> {
     None
 }
 
-/// Directives are flat siblings in the Swift grammar. Check their balance
-/// even in containers that won't be visited by declaration extraction.
+/// A postfix chain can put its opening directive under a navigation expression
+/// and its closing directive beside that expression. Visit directives in source
+/// order, keeping each statement list and declaration body independently balanced.
 fn invalid_conditional_range(root: Node<'_>) -> Option<SourceSpan> {
     use crate::DirectiveKind;
 
     let mut pending = vec![root];
     let mut branches = Vec::new();
-    while let Some(parent) = pending.pop() {
-        for child in parent.named_children(&mut parent.walk()) {
-            if child.kind() != node::DIRECTIVE {
-                if child.named_child_count() != 0 {
+    while let Some(scope) = pending.pop() {
+        let mut cursor = scope.walk();
+        if !cursor.goto_first_child() {
+            continue;
+        }
+        loop {
+            let child = cursor.node();
+            match child.kind() {
+                node::STATEMENTS
+                | node::CLASS_BODY
+                | node::ENUM_CLASS_BODY
+                | node::PROTOCOL_BODY => {
                     pending.push(child);
                 }
-                continue;
-            }
-            match child
-                .child(0)
-                .and_then(|keyword| DirectiveKind::from_text(keyword.kind()))
-            {
-                Some(DirectiveKind::If) => branches.push((child, false)),
-                Some(kind @ (DirectiveKind::Else | DirectiveKind::ElseIf)) => {
-                    let Some((_, seen_else)) = branches.last_mut() else {
-                        return Some(node_span(child));
-                    };
-                    if *seen_else {
+                node::DIRECTIVE => match child
+                    .child(0)
+                    .and_then(|keyword| DirectiveKind::from_text(keyword.kind()))
+                {
+                    Some(DirectiveKind::If) => branches.push((child, false)),
+                    Some(kind @ (DirectiveKind::Else | DirectiveKind::ElseIf)) => {
+                        let Some((_, seen_else)) = branches.last_mut() else {
+                            return Some(node_span(child));
+                        };
+                        if *seen_else {
+                            return Some(node_span(child));
+                        }
+                        *seen_else = kind == DirectiveKind::Else;
+                    }
+                    Some(DirectiveKind::EndIf) if branches.pop().is_none() => {
                         return Some(node_span(child));
                     }
-                    *seen_else = kind == DirectiveKind::Else;
-                }
-                Some(DirectiveKind::EndIf) if branches.pop().is_none() => {
-                    return Some(node_span(child));
-                }
+                    _ => {}
+                },
+                _ if cursor.goto_first_child() => continue,
                 _ => {}
+            }
+            while !cursor.goto_next_sibling() {
+                cursor.goto_parent();
+                if cursor.node() == scope {
+                    break;
+                }
+            }
+            if cursor.node() == scope {
+                break;
             }
         }
         if let Some(&(unclosed, _)) = branches.first() {

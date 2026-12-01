@@ -79,6 +79,15 @@ fn changing_only_an_initializer_leaves_both_projections_unchanged() {
 }
 
 #[test]
+fn comment_inside_a_qualified_xctest_base_preserves_test_detection() {
+    let plain = "import XCTest\nclass Foo: XCTest .XCTestCase { func testFoo() {} }\n";
+    let commented = plain.replace(".XCTestCase", ". /* note */ XCTestCase");
+    let expected = tests(plain);
+    assert!(expected.contains("func testFoo() { ... }"));
+    assert_eq!(tests(&commented), expected);
+}
+
+#[test]
 fn changing_comments_leaves_both_projections_unchanged() {
     let plain = "struct S {\n    var x: Int\n}\n";
     let commented =

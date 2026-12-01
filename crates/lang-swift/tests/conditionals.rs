@@ -40,6 +40,30 @@ fn is_branch(item: &ProjectedItem) -> bool {
 }
 
 #[test]
+fn conditional_method_chain_in_a_stripped_body_preserves_the_signature() {
+    let source = "func f() {\n    let x = \"swift\"\n#if DEBUG\n        .uppercased()\n#endif\n}\n";
+    assert_eq!(
+        text(source, ProjectionMode::Signatures),
+        "func f() { ... }\n"
+    );
+}
+
+#[test]
+fn negated_guard_keeps_conjunction_and_negation_separate_in_text_and_keys() {
+    let source = "#if DEBUG && !TEST\nstruct A {}\n#endif\n";
+    let projected = file(source, ProjectionMode::Types);
+    let group = projected
+        .items()
+        .iter()
+        .find(|item| is_group(item))
+        .expect("group");
+    assert_eq!(
+        (projected.canonical_text(), group.stable_key.as_str()),
+        (source, "src/lib.swift::cond::if:DEBUG && !TEST")
+    );
+}
+
+#[test]
 fn conditional_group_branch_and_member_keys_match_the_contract_shape() {
     let source = "#if DEBUG\nstruct A {}\n#elseif RELEASE\n#else\nstruct B {}\n#endif\n";
     for mode in [ProjectionMode::Types, ProjectionMode::Signatures] {
