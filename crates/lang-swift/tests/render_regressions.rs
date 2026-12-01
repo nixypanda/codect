@@ -1,4 +1,4 @@
-//! Independent regressions for two renderer/extractor defects (review R1/R2).
+//! Regression tests for canonical Swift signature rendering.
 //! All expected strings are written from the frozen contract and Swift source
 //! semantics; none are captured from implementation output.
 
@@ -31,7 +31,38 @@ fn types(source: &str) -> String {
     text(source, ProjectionMode::Types)
 }
 
-// --- R1: comparison operators are expressions, not generic brackets --------
+#[test]
+fn moving_a_result_builder_between_parameters_changes_the_signature() {
+    let first = signatures("func f(@Builder a: () -> Int, b: () -> Int) {}");
+    let second = signatures("func f(a: () -> Int, @Builder b: () -> Int) {}");
+    assert_ne!(first, second);
+    assert!(first.contains("(@Builder a:"));
+    assert!(second.contains(", @Builder b:"));
+}
+
+#[test]
+fn function_type_preserves_its_typed_throws_clause() {
+    assert_eq!(
+        signatures("typealias Handler = () throws(E) -> Void"),
+        "typealias Handler = () throws(E) -> Void\n"
+    );
+}
+
+#[test]
+fn one_sided_range_default_keeps_the_postfix_operator_attached() {
+    assert_eq!(
+        signatures("func f(x: PartialRangeFrom<Int> = 2...) {}"),
+        "func f(x: PartialRangeFrom<Int> = 2...) { ... }\n"
+    );
+}
+
+#[test]
+fn force_unwrap_default_stays_separate_from_infix_addition() {
+    assert_eq!(
+        signatures("func f(x: Int = a! + b) {}"),
+        "func f(x: Int = a! + b) { ... }\n"
+    );
+}
 
 #[test]
 fn division_default_preserves_infix_spacing() {

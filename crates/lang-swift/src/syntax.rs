@@ -94,6 +94,10 @@ pub mod node {
     // Expressions involved in the pinned grammar's empty-tuple recovery.
     pub const TUPLE_EXPRESSION: &str = "tuple_expression";
     pub const BANG: &str = "bang";
+    pub const PREFIX_EXPRESSION: &str = "prefix_expression";
+    pub const POSTFIX_EXPRESSION: &str = "postfix_expression";
+    pub const OPEN_START_RANGE: &str = "open_start_range_expression";
+    pub const OPEN_END_RANGE: &str = "open_end_range_expression";
 
     // Effects.
     pub const THROWS: &str = "throws";
@@ -115,6 +119,10 @@ pub mod node {
 
 /// Named fields accessed through `Node::child_by_field_name`.
 pub mod field {
+    pub const OPERATION: &str = "operation";
+    pub const TARGET: &str = "target";
+    pub const START: &str = "start";
+    pub const END: &str = "end";
     pub const NAME: &str = "name";
     pub const BODY: &str = "body";
     pub const TYPE: &str = "type";
@@ -186,8 +194,16 @@ pub(crate) fn parse(source: &str, path: &SupportedPath) -> Result<Tree, Projecti
             range: whole_file_span(source),
         })?;
 
-    if tree.root_node().has_error() && !only_empty_tuple_recovery(tree.root_node()) {
-        let range = first_error_range(tree.root_node()).unwrap_or_else(|| whole_file_span(source));
+    if tree.root_node().has_error()
+        && let Some(range) = first_error_range(tree.root_node())
+    {
+        return Err(ProjectionError::ErroneousSyntax {
+            path: path.clone(),
+            range,
+        });
+    }
+
+    if let Some(range) = invalid_conditional_range(tree.root_node()) {
         return Err(ProjectionError::ErroneousSyntax {
             path: path.clone(),
             range,
@@ -216,26 +232,6 @@ pub(crate) fn parse(source: &str, path: &SupportedPath) -> Result<Tree, Projecti
 /// the inserted bang, `)`, and comments. Every other ERROR/MISSING node remains
 /// fatal, including a missing bang under another parent or a tuple containing a
 /// comma, `?`, or any other token.
-fn only_empty_tuple_recovery(root: Node<'_>) -> bool {
-    let mut stack = vec![root];
-    let mut recoveries = 0usize;
-    while let Some(node) = stack.pop() {
-        if node.is_error() {
-            return false;
-        }
-        if node.is_missing() {
-            if !is_empty_tuple_recovery(node) {
-                return false;
-            }
-            recoveries += 1;
-        }
-        let mut cursor = node.walk();
-        let children: Vec<Node<'_>> = node.children(&mut cursor).collect();
-        stack.extend(children);
-    }
-    recoveries > 0
-}
-
 fn is_empty_tuple_recovery(missing: Node<'_>) -> bool {
     if missing.kind() != MISSING_UNIT_BANG {
         return false;
@@ -267,13 +263,56 @@ fn is_empty_tuple_recovery(missing: Node<'_>) -> bool {
 pub(crate) fn first_error_range(root: Node<'_>) -> Option<SourceSpan> {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
-        if node.is_error() || node.is_missing() {
+        if node.is_error() || (node.is_missing() && !is_empty_tuple_recovery(node)) {
             return Some(node_span(node));
         }
         let mut cursor = node.walk();
-        let mut children: Vec<Node<'_>> = node.children(&mut cursor).collect();
+        let mut children: Vec<Node<'_>> =
+            node.children(&mut cursor).filter(Node::has_error).collect();
         while let Some(child) = children.pop() {
             stack.push(child);
+        }
+    }
+    None
+}
+
+/// Directives are flat siblings in the Swift grammar. Check their balance
+/// even in containers that won't be visited by declaration extraction.
+fn invalid_conditional_range(root: Node<'_>) -> Option<SourceSpan> {
+    use crate::DirectiveKind;
+
+    let mut pending = vec![root];
+    let mut branches = Vec::new();
+    while let Some(parent) = pending.pop() {
+        for child in parent.named_children(&mut parent.walk()) {
+            if child.kind() != node::DIRECTIVE {
+                if child.named_child_count() != 0 {
+                    pending.push(child);
+                }
+                continue;
+            }
+            match child
+                .child(0)
+                .and_then(|keyword| DirectiveKind::from_text(keyword.kind()))
+            {
+                Some(DirectiveKind::If) => branches.push((child, false)),
+                Some(kind @ (DirectiveKind::Else | DirectiveKind::ElseIf)) => {
+                    let Some((_, seen_else)) = branches.last_mut() else {
+                        return Some(node_span(child));
+                    };
+                    if *seen_else {
+                        return Some(node_span(child));
+                    }
+                    *seen_else = kind == DirectiveKind::Else;
+                }
+                Some(DirectiveKind::EndIf) if branches.pop().is_none() => {
+                    return Some(node_span(child));
+                }
+                _ => {}
+            }
+        }
+        if let Some(&(unclosed, _)) = branches.first() {
+            return Some(node_span(unclosed));
         }
     }
     None

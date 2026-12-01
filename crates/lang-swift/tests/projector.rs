@@ -8,15 +8,17 @@ fn supported(raw: &str) -> SupportedPath {
     SupportedPath::new(RepoPath::new(raw).expect("path")).expect("supported path")
 }
 
-fn project(source: &str, mode: ProjectionMode) -> base::ProjectedFile {
+fn try_project(source: &str, mode: ProjectionMode) -> Result<base::ProjectedFile, ProjectionError> {
     let path = supported("src/lib.swift");
-    SwiftProjector::new()
-        .project(ProjectionInput {
-            path: &path,
-            source,
-            mode,
-        })
-        .expect("projection")
+    SwiftProjector::new().project(ProjectionInput {
+        path: &path,
+        source,
+        mode,
+    })
+}
+
+fn project(source: &str, mode: ProjectionMode) -> base::ProjectedFile {
+    try_project(source, mode).expect("projection")
 }
 
 fn text(source: &str, mode: ProjectionMode) -> String {
@@ -58,6 +60,20 @@ fn grammar_errors_are_fatal_even_inside_stripped_bodies() {
         );
         assert!(error.range().is_some());
     }
+}
+
+#[test]
+fn valid_empty_tuple_does_not_mask_the_later_error_location() {
+    let source = "func f() {\n let unit = ()\n let broken =\n}\n";
+    let Err(ProjectionError::ErroneousSyntax { range, .. }) =
+        try_project(source, ProjectionMode::Signatures)
+    else {
+        panic!("expected a Swift syntax error");
+    };
+    assert!(
+        range.start_byte() >= source.find("let broken").unwrap(),
+        "diagnostic points before the malformed binding: {range:?}"
+    );
 }
 
 #[test]
@@ -146,6 +162,17 @@ fn combined_accessors_with_read_are_fatal() {
         range.start_byte() <= read_at && range.end_byte() > read_at,
         "the error range must cover the offending _read accessor: {range:?}"
     );
+}
+
+#[test]
+fn conditional_in_a_stripped_function_body_must_be_balanced() {
+    let valid = "func f() {\n#if DEBUG\nfoo()\n#endif\n}\n";
+    assert_eq!(signatures(valid), "func f() { ... }\n");
+    let invalid = valid.replace("#endif\n", "");
+    assert!(matches!(
+        try_project(&invalid, ProjectionMode::Signatures),
+        Err(ProjectionError::ErroneousSyntax { .. })
+    ));
 }
 
 #[test]
@@ -400,6 +427,12 @@ fn nested_types_frame_their_members() {
 }
 
 // --- Tests mode ------------------------------------------------------------
+
+#[test]
+fn only_a_declaration_test_attribute_marks_a_test() {
+    let source = "func helper(@Test x: Int) {}\n@Test func actual() {}\n";
+    assert_eq!(tests(source), "@Test func actual() { ... }\n");
+}
 
 #[test]
 fn swift_testing_tests_are_detected_by_final_path_segment() {

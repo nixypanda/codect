@@ -235,11 +235,20 @@ impl<'a> Renderer<'a> {
     /// to the `{ ... }` placeholder, and no statement from any depth leaks out.
     fn push_tokens(&self, node: Node<'_>, out: &mut Vec<String>, strip_closures: bool) {
         let kind = node.kind();
-        if let Some((op, target)) = self.prefix_parts(node) {
+        if kind == node::THROWS_CLAUSE {
+            out.push(self.typed_throws(node));
+            return;
+        }
+        if let Some((op, target, prefix)) = self.unary_parts(node) {
             let start = out.len();
             self.push_tokens(target, out, strip_closures);
-            if let Some(first) = out.get_mut(start) {
-                first.insert_str(0, self.text_of(op));
+            let operand = &mut out[start..];
+            if prefix {
+                if let Some(first) = operand.first_mut() {
+                    first.insert_str(0, self.text_of(op));
+                }
+            } else if let Some(last) = operand.last_mut() {
+                last.push_str(self.text_of(op));
             }
             return;
         }
@@ -435,14 +444,33 @@ impl<'a> Renderer<'a> {
         elements_doc(&group_token_runs(elems))
     }
 
-    fn prefix_parts<'t>(&self, node: Node<'t>) -> Option<(Node<'t>, Node<'t>)> {
-        if node.kind() != "prefix_expression" {
-            return None;
+    fn typed_throws(&self, node: Node<'_>) -> String {
+        let mut tokens = Vec::new();
+        for child in node.children(&mut node.walk()) {
+            self.push_tokens(child, &mut tokens, true);
         }
-        Some((
-            node.child_by_field_name("operation")?,
-            node.child_by_field_name("target")?,
-        ))
+        format!("throws{}", join(&tokens))
+    }
+
+    fn unary_parts<'t>(&self, node: Node<'t>) -> Option<(Node<'t>, Node<'t>, bool)> {
+        let (op, target, prefix) = match node.kind() {
+            node::PREFIX_EXPRESSION | node::POSTFIX_EXPRESSION => (
+                node.child_by_field_name(field::OPERATION)?,
+                node.child_by_field_name(field::TARGET)?,
+                node.kind() == node::PREFIX_EXPRESSION,
+            ),
+            node::OPEN_START_RANGE | node::OPEN_END_RANGE => {
+                let prefix = node.kind() == node::OPEN_START_RANGE;
+                let target =
+                    node.child_by_field_name(if prefix { field::END } else { field::START })?;
+                let op = node
+                    .children(&mut node.walk())
+                    .find(|c| matches!(self.text_of(*c), "..." | "..<"))?;
+                (op, target, prefix)
+            }
+            _ => return None,
+        };
+        Some((op, target, prefix))
     }
 
     /// Grammar-aware flattening. Only genuine `type_arguments` nodes produce
@@ -451,16 +479,23 @@ impl<'a> Renderer<'a> {
     /// for generic lists.
     fn push_struct_elems(&self, node: Node<'_>, out: &mut Vec<Elem>, strip_closures: bool) {
         let kind = node.kind();
-        if let Some((op, target)) = self.prefix_parts(node) {
+        if kind == node::THROWS_CLAUSE {
+            out.push(Elem::Token(self.typed_throws(node)));
+            return;
+        }
+        if let Some((op, target, prefix)) = self.unary_parts(node) {
             let op = self.text_of(op);
             let mut operand = Vec::new();
             self.push_struct_elems(target, &mut operand, strip_closures);
+            let operand = elements_doc(&group_token_runs(operand));
+            let operator = Doc::Text(op.to_owned());
             out.push(Elem::Doc {
-                doc: Doc::Concat(vec![
-                    Doc::Text(op.to_owned()),
-                    elements_doc(&group_token_runs(operand)),
-                ]),
-                first: op.to_owned(),
+                doc: Doc::Concat(if prefix {
+                    vec![operator, operand]
+                } else {
+                    vec![operand, operator]
+                }),
+                first: if prefix { op } else { "operand" }.to_owned(),
                 last: ")".to_owned(), // a complete operand
             });
             return;
@@ -522,7 +557,19 @@ impl<'a> Renderer<'a> {
         let mut out = Vec::new();
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
-            if child.kind() == node::ATTRIBUTE {
+            if child.kind() == node::ATTRIBUTE
+                && matches!(
+                    node.kind(),
+                    node::COMPUTED_GETTER
+                        | node::COMPUTED_SETTER
+                        | node::COMPUTED_MODIFY
+                        | node::GETTER_SPECIFIER
+                        | node::SETTER_SPECIFIER
+                        | node::MODIFY_SPECIFIER
+                        | node::WILLSET_CLAUSE
+                        | node::DIDSET_CLAUSE
+                )
+            {
                 out.push(child);
             } else if child.kind() == node::MODIFIERS {
                 let mut mcursor = child.walk();
@@ -614,14 +661,6 @@ impl<'a> Renderer<'a> {
                 index += 1;
                 continue;
             }
-            if kind == node::THROWS_CLAUSE {
-                // The `throws` keyword is part of the clause span but not a
-                // child token; re-emit it attached to the typed error list.
-                let parts = self.tokens(child);
-                elems.push(Elem::Token(format!("throws{}", join(&parts))));
-                index += 1;
-                continue;
-            }
             // Types and other header fragments can themselves contain long
             // bracketed lists; keep them structural instead of flattening.
             let tokens = self.stripped_tokens(child);
@@ -659,14 +698,19 @@ impl<'a> Renderer<'a> {
     /// the default disappear or shift onto the wrong parameter.
     fn parameter_items(&self, parent: Node<'_>, range: Range<usize>) -> Vec<Doc> {
         let mut out = Vec::new();
+        let mut parts = Vec::new();
         for index in range.clone() {
             let Some(child) = parent.child(index as u32) else {
                 continue;
             };
+            if child.kind() == node::ATTRIBUTE {
+                parts.push(self.attribute_doc(child));
+                parts.push(Doc::Text(" ".to_owned()));
+            }
             if child.kind() != node::PARAMETER {
                 continue;
             }
-            let mut parts = vec![self.node_doc(child)];
+            parts.push(self.node_doc(child));
             let mut cursor = index + 1;
             while cursor < range.end {
                 let Some(next) = parent.child(cursor as u32) else {
@@ -681,7 +725,7 @@ impl<'a> Renderer<'a> {
                 }
                 cursor += 1;
             }
-            out.push(Doc::Concat(parts));
+            out.push(Doc::Concat(std::mem::take(&mut parts)));
         }
         out
     }
@@ -749,8 +793,7 @@ impl<'a> Renderer<'a> {
             } else if kind == node::THROWS {
                 throws = self.node_text(child);
             } else if kind == node::THROWS_CLAUSE {
-                let parts = self.tokens(child);
-                throws = format!("throws{}", join(&parts));
+                throws = self.typed_throws(child);
             } else if text == "async" {
                 is_async = true;
             } else if matches!(text, "get" | "set" | "_modify" | "willSet" | "didSet")
