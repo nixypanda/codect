@@ -11,3 +11,7 @@ bstr.workspace = true
 similar.workspace = true
 thiserror.workspace = true
 unicode-width.workspace = true
+
+[[bench]]
+name = "flat_folds"
+harness = false
