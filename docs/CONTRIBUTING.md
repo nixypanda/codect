@@ -206,6 +206,16 @@ deterministic Myers score for survivors.
 Benchmarks are a developer-run check. CI does not run them; its suite covers
 correctness, feature boundaries, and the plugin suites only.
 
+To check Swift projection and flat-outline scaling, run these individually
+from the repository root. The Rust benchmarks compare median release runtimes;
+the headless Neovim benchmark counts Lua instructions. Each quadruples its input.
+
+```sh
+cargo bench -p lang-swift --bench declaration_spans
+cargo bench -p base --bench flat_folds
+nvim --headless -u NONE -l editors/nvim/bench/flat_outline.lua
+```
+
 ## Security and robustness
 
 Repositories and source files are untrusted input. Do not execute repository
